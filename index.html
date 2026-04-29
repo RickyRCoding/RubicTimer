@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>Jimmy's Speed Cube Timer</title>
+    <style>
+      body {
+        background-color: #121212;
+        color: #00ff00;
+        font-family: "Consolas", monospace;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        overflow: hidden;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
+      }
+
+      /* The New Corner Delete Button */
+      #delete-btn {
+        position: absolute;
+        top: 20px;
+        right: 20px;
+        background: rgba(255, 255, 255, 0.1);
+        color: #ff4444;
+        border: 1px solid #ff4444;
+        padding: 12px 20px;
+        border-radius: 8px;
+        font-family: inherit;
+        font-size: 16px;
+        cursor: pointer;
+        z-index: 100;
+        transition: all 0.2s;
+      }
+
+      #delete-btn:active {
+        background: #ff4444;
+        color: #fff;
+      }
+
+      #timer {
+        font-size: 20vw;
+        font-weight: bold;
+        transition: color 0.1s;
+        text-align: center;
+        cursor: pointer;
+        width: 100%;
+      }
+
+      #stats {
+        font-size: clamp(16px, 4vw, 24px);
+        color: #aaaaaa;
+        margin-top: 20px;
+      }
+
+      #instructions {
+        position: absolute;
+        bottom: 20px;
+        font-size: 12px;
+        color: #555555;
+        text-align: center;
+      }
+
+      .running {
+        color: #ff3333 !important;
+      }
+      .finished {
+        color: #00ff00 !important;
+      }
+      .deleted {
+        color: #ffa500 !important;
+      }
+      .pb-glow {
+        color: #ffd700 !important;
+      }
+    </style>
+  </head>
+  <body>
+    <button id="delete-btn">DELETE LAST</button>
+
+    <div id="timer">READY</div>
+    <div id="stats">Connecting...</div>
+
+    <div id="instructions">
+      [Space / Tap Screen] Start & Stop<br />
+      [X / Corner Button] Delete Last Run
+    </div>
+
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+      import {
+        getFirestore,
+        collection,
+        addDoc,
+        query,
+        orderBy,
+        limit,
+        getDocs,
+        deleteDoc,
+        doc,
+        onSnapshot,
+      } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+      const firebaseConfig = {
+        apiKey: "AIzaSyATkwCVw_6_0nQv9J33_zpFPjIh_QO_EAg",
+        authDomain: "apex-2aa60.firebaseapp.com",
+        projectId: "apex-2aa60",
+        storageBucket: "apex-2aa60.firebasestorage.app",
+        messagingSenderId: "726339044515",
+        appId: "1:726339044515:web:3befa0b204c61b49deeb16",
+      };
+
+      const app = initializeApp(firebaseConfig);
+      const db = getFirestore(app);
+      const runsCol = collection(db, "runs");
+
+      let startTime,
+        timerInterval,
+        isRunning = false;
+      let lastRunId = null;
+      let currentPB = Infinity;
+      const limitCount = 100;
+
+      const timerDisplay = document.getElementById("timer");
+      const statsDisplay = document.getElementById("stats");
+      const deleteBtn = document.getElementById("delete-btn");
+
+      // Stats Listener (Uses your pb_at_time logic)
+      onSnapshot(
+        query(runsCol, orderBy("timestamp", "desc"), limit(limitCount)),
+        (snapshot) => {
+          const runs = snapshot.docs.map((doc) => doc.data());
+          if (runs.length > 0) {
+            currentPB = runs[0].pb_at_time;
+            lastRunId = snapshot.docs[0].id;
+            const avg = (
+              runs.reduce((acc, r) => acc + r.time, 0) / runs.length
+            ).toFixed(2);
+            statsDisplay.innerText = `Avg: ${avg}s | PB: ${currentPB.toFixed(2)}s`;
+          } else {
+            currentPB = Infinity;
+            lastRunId = null;
+            statsDisplay.innerText = `Avg: 0.00s | PB: 0.00s`;
+          }
+        },
+      );
+
+      async function saveRun(time) {
+        const newPB = Math.min(time, currentPB);
+        try {
+          await addDoc(runsCol, {
+            time,
+            pb_at_time: newPB,
+            timestamp: Date.now(),
+          });
+          const q = query(runsCol, orderBy("timestamp", "desc"));
+          const snapshot = await getDocs(q);
+          if (snapshot.docs.length > limitCount) {
+            const deletePromises = snapshot.docs
+              .slice(limitCount)
+              .map((d) => deleteDoc(d.ref));
+            await Promise.all(deletePromises);
+          }
+          if (time < currentPB || currentPB === Infinity) {
+            timerDisplay.className = "pb-glow";
+            timerDisplay.innerText = `NEW PB! ${time.toFixed(2)}`;
+          } else {
+            timerDisplay.className = "finished";
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      async function deleteLastAction() {
+        if (lastRunId && !isRunning) {
+          await deleteDoc(doc(db, "runs", lastRunId));
+          timerDisplay.innerText = "DELETED";
+          timerDisplay.className = "deleted";
+        }
+      }
+
+      // Event Listeners
+      deleteBtn.addEventListener("click", (e) => {
+        e.stopPropagation(); // Prevents the timer from starting when clicking delete
+        deleteLastAction();
+      });
+
+      timerDisplay.addEventListener("click", () => {
+        isRunning ? stopTimer() : startTimer();
+      });
+
+      function startTimer() {
+        startTime = Date.now();
+        isRunning = true;
+        timerDisplay.className = "running";
+        timerInterval = setInterval(() => {
+          timerDisplay.innerText = ((Date.now() - startTime) / 1000).toFixed(2);
+        }, 10);
+      }
+
+      function stopTimer() {
+        clearInterval(timerInterval);
+        isRunning = false;
+        saveRun(parseFloat(((Date.now() - startTime) / 1000).toFixed(2)));
+      }
+
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") {
+          e.preventDefault();
+          isRunning ? stopTimer() : startTimer();
+        }
+        if (e.key.toLowerCase() === "x") deleteLastAction();
+      });
+    </script>
+  </body>
+</html>
