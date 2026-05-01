@@ -23,35 +23,54 @@
         touch-action: manipulation;
       }
 
-      /* The New Corner Delete Button */
-      #delete-btn {
+      .action-buttons {
         position: absolute;
         top: 20px;
         right: 20px;
-        background: rgba(255, 255, 255, 0.1);
-        color: #ff4444;
-        border: 1px solid #ff4444;
+        display: flex;
+        gap: 12px;
+        z-index: 100;
+      }
+
+      .btn {
+        background: rgba(255, 255, 255, 0.05);
         padding: 12px 20px;
         border-radius: 8px;
         font-family: inherit;
-        font-size: 16px;
+        font-size: 14px;
         cursor: pointer;
-        z-index: 100;
         transition: all 0.2s;
+        text-transform: uppercase;
       }
 
-      #delete-btn:active {
-        background: #ff4444;
-        color: #fff;
+      #manual-btn {
+        color: #00ff00;
+        border: 1px solid #00ff00;
+      }
+      #delete-btn {
+        color: #ff4444;
+        border: 1px solid #ff4444;
+      }
+      .btn:active {
+        transform: scale(0.95);
+        filter: brightness(1.2);
       }
 
       #timer {
-        font-size: 20vw;
+        font-size: 20vw; /* Default large size for numbers */
         font-weight: bold;
-        transition: color 0.1s;
+        transition:
+          color 0.1s,
+          font-size 0.2s;
         text-align: center;
         cursor: pointer;
         width: 100%;
+        white-space: nowrap;
+      }
+
+      /* This class shrinks the text when it's not just a number */
+      #timer.shrink {
+        font-size: 8vw;
       }
 
       #stats {
@@ -66,6 +85,7 @@
         font-size: 12px;
         color: #555555;
         text-align: center;
+        line-height: 1.6;
       }
 
       .running {
@@ -79,18 +99,22 @@
       }
       .pb-glow {
         color: #ffd700 !important;
+        text-shadow: 0 0 20px rgba(255, 215, 0, 0.5);
       }
     </style>
   </head>
   <body>
-    <button id="delete-btn">DELETE LAST</button>
+    <div class="action-buttons">
+      <button id="manual-btn" class="btn">Add Manual (M)</button>
+      <button id="delete-btn" class="btn">Delete Last (X)</button>
+    </div>
 
     <div id="timer">READY</div>
     <div id="stats">Connecting...</div>
 
     <div id="instructions">
       [Space / Tap Screen] Start & Stop<br />
-      [X / Corner Button] Delete Last Run
+      [M] Manual Entry | [X] Delete Last
     </div>
 
     <script type="module">
@@ -131,14 +155,28 @@
       const timerDisplay = document.getElementById("timer");
       const statsDisplay = document.getElementById("stats");
       const deleteBtn = document.getElementById("delete-btn");
+      const manualBtn = document.getElementById("manual-btn");
 
-      // Stats Listener (Uses your pb_at_time logic)
+      // Helper to update text and auto-shrink if it's words instead of numbers
+      function updateTimerDisplay(text, isPB = false) {
+        timerDisplay.innerText = text;
+        // Check if the text contains letters (like READY, DELETED, or NEW PB)
+        const hasLetters = /[a-zA-Z]/.test(text);
+        if (hasLetters) {
+          timerDisplay.classList.add("shrink");
+        } else {
+          timerDisplay.classList.remove("shrink");
+        }
+      }
+
       onSnapshot(
         query(runsCol, orderBy("timestamp", "desc"), limit(limitCount)),
         (snapshot) => {
           const runs = snapshot.docs.map((doc) => doc.data());
           if (runs.length > 0) {
-            currentPB = runs[0].pb_at_time;
+            currentPB = Math.min(
+              ...snapshot.docs.map((d) => d.data().pb_at_time),
+            );
             lastRunId = snapshot.docs[0].id;
             const avg = (
               runs.reduce((acc, r) => acc + r.time, 0) / runs.length
@@ -153,26 +191,20 @@
       );
 
       async function saveRun(time) {
-        const newPB = Math.min(time, currentPB);
+        const isNewPB = time < currentPB || currentPB === Infinity;
+        const pbToSave = isNewPB ? time : currentPB;
         try {
           await addDoc(runsCol, {
             time,
-            pb_at_time: newPB,
+            pb_at_time: pbToSave,
             timestamp: Date.now(),
           });
-          const q = query(runsCol, orderBy("timestamp", "desc"));
-          const snapshot = await getDocs(q);
-          if (snapshot.docs.length > limitCount) {
-            const deletePromises = snapshot.docs
-              .slice(limitCount)
-              .map((d) => deleteDoc(d.ref));
-            await Promise.all(deletePromises);
-          }
-          if (time < currentPB || currentPB === Infinity) {
+          if (isNewPB) {
             timerDisplay.className = "pb-glow";
-            timerDisplay.innerText = `NEW PB! ${time.toFixed(2)}`;
+            updateTimerDisplay(`NEW PB! ${time.toFixed(2)}`);
           } else {
             timerDisplay.className = "finished";
+            updateTimerDisplay(time.toFixed(2));
           }
         } catch (e) {
           console.error(e);
@@ -182,16 +214,17 @@
       async function deleteLastAction() {
         if (lastRunId && !isRunning) {
           await deleteDoc(doc(db, "runs", lastRunId));
-          timerDisplay.innerText = "DELETED";
           timerDisplay.className = "deleted";
+          updateTimerDisplay("DELETED");
         }
       }
 
-      // Event Listeners
-      deleteBtn.addEventListener("click", (e) => {
-        e.stopPropagation(); // Prevents the timer from starting when clicking delete
-        deleteLastAction();
-      });
+      async function addManualTime() {
+        if (isRunning) return;
+        const input = prompt("Enter solve time:");
+        const time = parseFloat(input);
+        if (!isNaN(time) && time > 0) await saveRun(time);
+      }
 
       timerDisplay.addEventListener("click", () => {
         isRunning ? stopTimer() : startTimer();
@@ -202,7 +235,8 @@
         isRunning = true;
         timerDisplay.className = "running";
         timerInterval = setInterval(() => {
-          timerDisplay.innerText = ((Date.now() - startTime) / 1000).toFixed(2);
+          const currentTime = ((Date.now() - startTime) / 1000).toFixed(2);
+          updateTimerDisplay(currentTime);
         }, 10);
       }
 
@@ -212,13 +246,26 @@
         saveRun(parseFloat(((Date.now() - startTime) / 1000).toFixed(2)));
       }
 
+      manualBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        addManualTime();
+      });
+      deleteBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteLastAction();
+      });
+
       window.addEventListener("keydown", (e) => {
         if (e.code === "Space") {
           e.preventDefault();
           isRunning ? stopTimer() : startTimer();
         }
         if (e.key.toLowerCase() === "x") deleteLastAction();
+        if (e.key.toLowerCase() === "m") addManualTime();
       });
+
+      // Initialize with shrink since "READY" is letters
+      updateTimerDisplay("READY");
     </script>
   </body>
 </html>
